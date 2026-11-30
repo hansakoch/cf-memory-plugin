@@ -111,7 +111,7 @@ class CloudflareMemoryClient:
                 base_url=f"{_BASE}/{self.account_id}/agent-memory",
                 headers={
                     "Authorization": f"Bearer {self.api_token}",
-                    "User-Agent": "cf-memory-plugin/0.2.0",
+                    "User-Agent": "cf-memory-plugin/0.2.1",
                 },
                 timeout=httpx.Timeout(self.timeout),
                 limits=httpx.Limits(
@@ -204,20 +204,70 @@ class CloudflareMemoryClient:
         data = self._check(r)
         return MemoryEntry.from_dict(data["result"])
 
+    # ── list (cursor pagination: per_page + cursor) ────────────────────
+    async def list_memories_page(
+        self,
+        per_page: int = 20,
+        cursor: str | None = None,
+        type: str | None = None,
+    ) -> tuple[list[MemoryEntry], str | None]:
+        """One page of memories (omits content). Returns (entries, next_cursor).
+
+        The API paginates with ``per_page`` (1-1000) and an opaque ``cursor``
+        taken from ``result_info.cursor``; ``page``/``perPage`` are ignored.
+        """
+        params: dict[str, Any] = {"per_page": max(1, min(per_page, LIST_PAGE_MAX))}
+        if cursor:
+            params["cursor"] = cursor
+        if type:
+            params["type"] = type
+        r = await self._request_with_retry("get", self._profile_path("memories"), params=params)
+        data = self._check(r)
+        entries = [MemoryEntry.from_dict(m) for m in data.get("result") or []]
+        next_cursor = (data.get("result_info") or {}).get("cursor") or None
+        return entries, next_cursor
+
+    async def iter_memories(
+        self,
+        per_page: int = 100,
+        type: str | None = None,
+        limit: int | None = None,
+    ):
+        """Yield every memory in the profile, following the cursor until exhausted."""
+        cursor: str | None = None
+        seen: set[str] = set()
+        count = 0
+        while True:
+            entries, next_cursor = await self.list_memories_page(per_page, cursor, type)
+            new = 0
+            for e in entries:
+                if e.id in seen:
+                    continue
+                seen.add(e.id)
+                new += 1
+                yield e
+                count += 1
+                if limit is not None and count >= limit:
+                    return
+            if not entries or new == 0 or not next_cursor or next_cursor == cursor:
+                return
+            cursor = next_cursor
+
     # ── list (no content, fast ~0.4s) ─────────────────────────────────
     async def list_memories(
         self,
         page: int = 1,
         per_page: int = 20,
+        cursor: str | None = None,
+        type: str | None = None,
     ) -> list[MemoryEntry]:
-        """List memories (omits content field)."""
-        r = await self._request_with_retry(
-            "get",
-            self._profile_path("memories"),
-            params={"page": page, "perPage": min(per_page, LIST_PAGE_MAX)},
-        )
-        data = self._check(r)
-        return [MemoryEntry.from_dict(m) for m in data.get("result", [])]
+        """List one page of memories (omits content field).
+
+        ``page`` is kept for backward compatibility and ignored: the API uses
+        cursor pagination. Use ``list_memories_page`` or ``iter_memories``.
+        """
+        entries, _ = await self.list_memories_page(per_page, cursor, type)
+        return entries
 
     # ── get (includes content, ~1.4s) ─────────────────────────────────
     async def get_memory(self, memory_id: str) -> MemoryEntry:

@@ -166,26 +166,10 @@ def cmd_export(args):
     async def _run():
         async with client:
             all_entries = []
-            seen_ids = set()
-            page = 1
-            while True:
-                entries = await client.list_memories(page=page, per_page=100)
-                if not entries:
-                    break
-                new_count = 0
-                for entry in entries:
-                    if entry.id in seen_ids:
-                        continue
-                    seen_ids.add(entry.id)
-                    if type_filter and entry.type != type_filter:
-                        continue
-                    if session_filter and entry.session_id != session_filter:
-                        continue
-                    all_entries.append(entry)
-                    new_count += 1
-                if new_count == 0:
-                    break
-                page += 1
+            async for entry in client.iter_memories(per_page=100, type=type_filter or None):
+                if session_filter and entry.session_id != session_filter:
+                    continue
+                all_entries.append(entry)
 
             # Only fetch content if requested (slow)
             if args.with_content:
@@ -257,20 +241,12 @@ def cmd_list(args):
     async def _run():
         async with client:
             all_entries = []
-            page = 1
-            while len(all_entries) < limit:
-                entries = await client.list_memories(page=page, per_page=min(100, limit - len(all_entries)))
-                if not entries:
+            async for entry in client.iter_memories(per_page=min(100, max(1, limit)), type=type_filter or None):
+                if session_filter and entry.session_id != session_filter:
+                    continue
+                all_entries.append(entry)
+                if len(all_entries) >= limit:
                     break
-                for entry in entries:
-                    if type_filter and entry.type != type_filter:
-                        continue
-                    if session_filter and entry.session_id != session_filter:
-                        continue
-                    all_entries.append(entry)
-                    if len(all_entries) >= limit:
-                        break
-                page += 1
 
             for m in all_entries[:limit]:
                 sid = f" [{m.session_id}]" if m.session_id else ""

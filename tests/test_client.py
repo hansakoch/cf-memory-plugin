@@ -112,6 +112,54 @@ async def test_list_memories(client):
     assert entries[0].content is None  # list omits content
 
 
+@pytest.mark.asyncio
+@respx.mock
+async def test_list_memories_sends_per_page_and_cursor(client):
+    route = respx.get(f"{PROF}/memories").mock(return_value=httpx.Response(200, json={
+        "success": True, "result": [{"id": "m1", "type": "fact", "summary": "s1"}],
+        "result_info": {"cursor": "c2", "per_page": 5, "count": 1},
+    }))
+    async with client:
+        entries, nxt = await client.list_memories_page(per_page=5, cursor="c1", type="fact")
+    params = route.calls.last.request.url.params
+    assert params["per_page"] == "5" and params["cursor"] == "c1" and params["type"] == "fact"
+    assert "page" not in params and "perPage" not in params
+    assert [e.id for e in entries] == ["m1"] and nxt == "c2"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_iter_memories_follows_cursor_until_exhausted(client):
+    pages = {
+        None: ([{"id": "m1", "type": "fact", "summary": "a"}, {"id": "m2", "type": "fact", "summary": "b"}], "c2"),
+        "c2": ([{"id": "m3", "type": "event", "summary": "c"}], None),
+    }
+    def handler(request):
+        res, nxt = pages[request.url.params.get("cursor")]
+        info = {"per_page": 2, "count": len(res)}
+        if nxt:
+            info["cursor"] = nxt
+        return httpx.Response(200, json={"success": True, "result": res, "result_info": info})
+    respx.get(f"{PROF}/memories").mock(side_effect=handler)
+    async with client:
+        ids = [e.id async for e in client.iter_memories(per_page=2)]
+        limited = [e.id async for e in client.iter_memories(per_page=2, limit=2)]
+    assert ids == ["m1", "m2", "m3"]
+    assert limited == ["m1", "m2"]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_iter_memories_stops_on_repeated_page(client):
+    respx.get(f"{PROF}/memories").mock(return_value=httpx.Response(200, json={
+        "success": True, "result": [{"id": "m1", "type": "fact", "summary": "a"}],
+        "result_info": {"cursor": "same"},
+    }))
+    async with client:
+        ids = [e.id async for e in client.iter_memories(per_page=1)]
+    assert ids == ["m1"]
+
+
 # ── get ───────────────────────────────────────────────────────────────
 
 @pytest.mark.asyncio

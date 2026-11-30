@@ -58,7 +58,7 @@ def build_parser() -> argparse.ArgumentParser:
     # ── admin (CLI-only; not on the default MCP server) ───────────────
     p_list = sub.add_parser("list", help="List memories (CLI-only)")
     _add_scope(p_list)
-    p_list.add_argument("--page", type=int, default=1)
+    p_list.add_argument("--page", type=int, default=1, help="Deprecated, ignored (API uses cursor pagination)")
     p_list.add_argument("--per-page", type=int, default=20)
     p_list.add_argument("--type", default="", help="Filter by type (fact, instruction, event)")
     p_list.add_argument("--session", default="", help="Filter by session ID")
@@ -429,20 +429,13 @@ async def _cmd_list(args) -> None:
     client = _make_client(args.namespace, args.profile)
     async with client:
         all_entries = []
-        page = args.page
-        while len(all_entries) < args.limit:
-            entries = await client.list_memories(page, min(args.per_page, args.limit - len(all_entries)))
-            if not entries:
+        per_page = max(1, min(args.per_page, 1000))
+        async for e in client.iter_memories(per_page=per_page, type=args.type or None):
+            if args.session and e.session_id != args.session:
+                continue
+            all_entries.append(e)
+            if len(all_entries) >= args.limit:
                 break
-            for e in entries:
-                if args.type and e.type != args.type:
-                    continue
-                if args.session and e.session_id != args.session:
-                    continue
-                all_entries.append(e)
-                if len(all_entries) >= args.limit:
-                    break
-            page += 1
         _print_json([
             {"id": e.id, "type": e.type, "summary": e.summary, "session_id": e.session_id, "created_at": e.created_at}
             for e in all_entries[:args.limit]
@@ -453,27 +446,10 @@ async def _cmd_export(args) -> None:
     client = _make_client(args.namespace, args.profile)
     async with client:
         all_entries = []
-        seen_ids = set()
-        page = 1
-        while True:
-            entries = await client.list_memories(page=page, per_page=100)
-            if not entries:
-                break
-            new_count = 0
-            for entry in entries:
-                if entry.id in seen_ids:
-                    continue
-                seen_ids.add(entry.id)
-                if args.type and entry.type != args.type:
-                    continue
-                if args.session and entry.session_id != args.session:
-                    continue
-                all_entries.append(entry)
-                new_count += 1
-            # API ignores page param — detect duplicate pages
-            if new_count == 0:
-                break
-            page += 1
+        async for entry in client.iter_memories(per_page=100, type=args.type or None):
+            if args.session and entry.session_id != args.session:
+                continue
+            all_entries.append(entry)
 
         # Only fetch content if requested (slow: ~1.4s per memory)
         if args.with_content:
